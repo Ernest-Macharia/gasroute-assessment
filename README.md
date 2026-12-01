@@ -1,19 +1,19 @@
-# GasRoute API
+# GasRoute
 
-Django REST API for US road trip planning with estimated fuel stops. It uses OpenStreetMap Nominatim for geocoding (two calls) and OSRM public routing (one call), then returns a GeoJSON route and a fuel-cost estimate.
+Django REST API that plans a US driving route, finds fuel POIs near the route, matches them to the assessment's supplied truck-stop price CSV, and calculates estimated fuel spend for a 500-mile-range vehicle at 10 MPG.
 
-## Run locally
+## Setup
 
 ```bash
-cd gasroute
-python -m venv .venv && source .venv/bin/activate
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 python manage.py migrate
 python manage.py load_fuel_prices
 python manage.py runserver
 ```
 
-## Request
+## Endpoint
 
 `POST http://127.0.0.1:8000/api/v1/route-plan/`
 
@@ -21,14 +21,20 @@ python manage.py runserver
 {"start":"Seattle, WA","finish":"Portland, OR"}
 ```
 
-Returns `route.coordinates` as GeoJSON `[longitude, latitude]` pairs, stop mile markers, and estimated total cost. Route requests make exactly three external requests: two geocodes and one route. Public OSM services have usage policies and availability limits; production use should provide a compliant hosted geocoder/router or self-host them.
+The response contains the route as GeoJSON, selected CSV station records, their OSM coordinates, estimated mile markers, per-leg fuel usage and estimated full-trip fuel cost. Each leg is constrained to 500 miles. The cost model assumes the starting tank was purchased at the cheapest supplied CSV price and prices each later leg at the selected stop's price.
 
-## Fuel price data and station coordinates
+## Data and limitations
 
-`planner/fuel-prices-for-be-assessment.csv` contains 8,151 rows (6,738 unique truck stop IDs) with station name, city, state, and price. It does not contain latitude/longitude. `python manage.py load_fuel_prices` imports those records. The optimizer only recommends actual listed stations when coordinates exist and are within 15 miles of the routed path; without coordinates, it returns a clear `422` error instead of fabricating station locations.
+The supplied CSV has 8,151 rows and 6,738 unique station IDs, with name, city, state and retail price but no coordinates. Fuel locations are retrieved from OpenStreetMap Overpass in one corridor query and joined to CSV records by normalized station name and state. Only matched locations with a supplied price can be recommended. OSM name matching is imperfect; unmatched stations are excluded rather than assigned guessed prices. If the route has no feasible matched sequence, the API returns a clear `422`.
 
-The `FuelPrice` model has nullable coordinate fields to support a coordinate-enriched data source. Add licensed station coordinates to those rows before demonstrating fuel stops. Route length and geometry come from OSRM. Fuel spend assumes fuel is purchased for the next leg at the chosen station price and the vehicle gets 10 MPG. The returned map geometry is GeoJSON suitable for rendering.
+Route geocoding uses Nominatim; driving route geometry uses OSRM. Request flow: two geocoding requests, one routing request and one station corridor query. Public services may be rate-limited; use a compliant hosted or self-hosted service for production. OpenStreetMap data is ODbL; attribute OpenStreetMap contributors in any public map.
 
-## Postman demo
+## Checks and Postman
 
-Import the request above into Postman. In a short walkthrough: show the endpoint and input, send Seattle to Portland, point out the GeoJSON line and fuel cost, then show `planner/services.py` and the fuel-price import command. The repository contains the demo project; create and attach your Loom and GitHub repository when ready.
+```bash
+python manage.py test planner
+python manage.py check
+python manage.py makemigrations --check --dry-run
+```
+
+In Postman, create the POST request above, send Seattle to Portland, and show the GeoJSON route, fuel stops, 500-mile cap and full cost. In the code overview, show `planner/services.py` for corridor matching and optimization, plus `load_fuel_prices.py`. Keep the Loom walkthrough under five minutes.

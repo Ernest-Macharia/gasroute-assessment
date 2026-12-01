@@ -1,9 +1,6 @@
 import csv
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-import requests
-import time
-from django.conf import settings
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -12,10 +9,10 @@ from planner.models import FuelPrice
 
 
 class Command(BaseCommand):
-    help = "Import truck stop fuel prices from the assessment CSV"
+    help = "Import the assessment's truck-stop fuel price CSV"
 
     def add_arguments(self, parser):
-        parser.add_argument("csv_path", nargs="?", help="CSV path (defaults to planner/fuel-prices-for-be-assessment.csv)")
+        parser.add_argument("csv_path", nargs="?", help="CSV path (defaults to the bundled assessment file)")
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -35,11 +32,11 @@ class Command(BaseCommand):
                         raise InvalidOperation
                 except (InvalidOperation, AttributeError):
                     raise CommandError(f"Invalid Retail Price on CSV line {line}")
-                truckstop_id = row["OPIS Truckstop ID"].strip()
-                if not truckstop_id or not row["State"].strip():
-                    raise CommandError(f"Missing truckstop ID or state on CSV line {line}")
-                records[truckstop_id] = FuelPrice(
-                    truckstop_id=truckstop_id,
+                station_id = row["OPIS Truckstop ID"].strip()
+                if not station_id or not row["State"].strip():
+                    raise CommandError(f"Missing station ID or state on CSV line {line}")
+                records[station_id] = FuelPrice(
+                    truckstop_id=station_id,
                     name=row["Truckstop Name"].strip(),
                     address=row["Address"].strip(),
                     city=row["City"].strip(),
@@ -49,15 +46,13 @@ class Command(BaseCommand):
                 )
         if not records:
             raise CommandError("CSV contains no fuel price records")
-        existing = {s.truckstop_id: s for s in FuelPrice.objects.only("truckstop_id", "latitude", "longitude")}
-        for key, station in records.items():
-            old = existing.get(key)
-            if old and old.latitude is not None and old.longitude is not None:
-                station.latitude, station.longitude = old.latitude, old.longitude
-        # CSV addresses do not include coordinates. Geocoding thousands of rows
-        # from a public service is slow and violates common free-tier limits;
-        # leave coordinates empty until supplied by a licensed station dataset.
-        geocoded = {}
+        existing = {s.truckstop_id: s for s in FuelPrice.objects.only("truckstop_id", "latitude", "longitude", "coordinate_source")}
+        for station_id, station in records.items():
+            old = existing.get(station_id)
+            if old:
+                station.latitude = old.latitude
+                station.longitude = old.longitude
+                station.coordinate_source = old.coordinate_source
         FuelPrice.objects.all().delete()
         FuelPrice.objects.bulk_create(records.values(), batch_size=1000)
-        self.stdout.write(self.style.SUCCESS(f"Imported {len(records)} fuel prices. CSV has no coordinates; station matching requires a coordinate-enriched dataset."))
+        self.stdout.write(self.style.SUCCESS(f"Imported {len(records)} unique truck stops. Coordinates were preserved where available; the CSV itself has no coordinates."))
