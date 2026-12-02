@@ -46,13 +46,13 @@ class Command(BaseCommand):
                 )
         if not records:
             raise CommandError("CSV contains no fuel price records")
-        existing = {s.truckstop_id: s for s in FuelPrice.objects.only("truckstop_id", "latitude", "longitude", "coordinate_source")}
+        existing = {s.truckstop_id: s for s in FuelPrice.objects.only("truckstop_id", "latitude", "longitude", "coordinate_accuracy")}
         for station_id, station in records.items():
             old = existing.get(station_id)
             if old:
                 station.latitude = old.latitude
                 station.longitude = old.longitude
-                station.coordinate_source = old.coordinate_source
+                station.coordinate_accuracy = old.coordinate_accuracy
         FuelPrice.objects.all().delete()
         FuelPrice.objects.bulk_create(records.values(), batch_size=1000)
         self.stdout.write(self.style.SUCCESS(f"Imported {len(records)} unique truck stops. Coordinates were preserved where available; the CSV itself has no coordinates."))

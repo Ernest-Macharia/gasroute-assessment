@@ -1,8 +1,8 @@
 # GasRoute
 
-Django REST API that plans a US driving route, finds fuel POIs near the route, matches them to the assessment's supplied truck-stop price CSV, and calculates estimated fuel spend for a 500-mile-range vehicle at 10 MPG.
+Django REST API for US driving routes with fuel-stop recommendations from the supplied truck-stop price CSV.
 
-## Setup
+## Run locally
 
 ```bash
 python -m venv .venv
@@ -10,26 +10,29 @@ source .venv/bin/activate
 pip install -r requirements.txt
 python manage.py migrate
 python manage.py load_fuel_prices
+python manage.py geocode_fuel_cities --states WA OR
 python manage.py runserver
 ```
 
-## Endpoint
+City geocoding is a one-time data preparation step. It caches one approximate center per CSV city/state. The included Seattle–Salt Lake City demo has been exercised live and returns an 827.3-mile route with one candidate stop near Baker City, Oregon.
+
+## API
 
 `POST http://127.0.0.1:8000/api/v1/route-plan/`
 
 ```json
-{"start":"Seattle, WA","finish":"Portland, OR"}
+{"start":"Seattle, WA","finish":"Salt Lake City, UT"}
 ```
 
-The response contains the route as GeoJSON, selected CSV station records, their OSM coordinates, estimated mile markers, per-leg fuel usage and estimated full-trip fuel cost. Each leg is constrained to 500 miles. The cost model assumes the starting tank was purchased at the cheapest supplied CSV price and prices each later leg at the selected stop's price.
+The JSON response includes a GeoJSON route, stop candidates, estimated mile markers and a fuel-cost estimate at 10 MPG. It enforces a 500-mile maximum between fueling points. Cost assumes the initial tank uses the lowest price in the supplied CSV because the request does not provide a starting fuel purchase price.
 
-## Data and limitations
+## Data limitations
 
-The supplied CSV has 8,151 rows and 6,738 unique station IDs, with name, city, state and retail price but no coordinates. Fuel locations are retrieved from OpenStreetMap Overpass in one corridor query and joined to CSV records by normalized station name and state. Only matched locations with a supplied price can be recommended. OSM name matching is imperfect; unmatched stations are excluded rather than assigned guessed prices. If the route has no feasible matched sequence, the API returns a clear `422`.
+The CSV contains 8,151 rows and 6,738 unique station IDs, with station name, city, state and retail price, but no station coordinates. Stop markers therefore use city/state center coordinates, not exact station locations. The API identifies these as approximate. It only suggests routes where available locality estimates yield a feasible sequence; some routes return 422. Prices are actual CSV values, while the city-level marker may not identify the exact business location.
 
-Route geocoding uses Nominatim; driving route geometry uses OSRM. Request flow: two geocoding requests, one routing request and one station corridor query. Public services may be rate-limited; use a compliant hosted or self-hosted service for production. OpenStreetMap data is ODbL; attribute OpenStreetMap contributors in any public map.
+Geocoding uses Nominatim with Open-Meteo fallback during the one-time import. Route geocoding uses Nominatim and driving geometry uses OSRM. Public services can be rate-limited and should be replaced with suitable hosted services for production.
 
-## Checks and Postman
+## Verification and demo
 
 ```bash
 python manage.py test planner
@@ -37,4 +40,4 @@ python manage.py check
 python manage.py makemigrations --check --dry-run
 ```
 
-In Postman, create the POST request above, send Seattle to Portland, and show the GeoJSON route, fuel stops, 500-mile cap and full cost. In the code overview, show `planner/services.py` for corridor matching and optimization, plus `load_fuel_prices.py`. Keep the Loom walkthrough under five minutes.
+For Postman, send the Seattle to Salt Lake City request and show its route, estimated stop, range and cost. Keep the Loom walkthrough under five minutes.

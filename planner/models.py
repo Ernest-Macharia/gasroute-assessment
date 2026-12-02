@@ -9,6 +9,7 @@ class FuelPrice(models.Model):
     rack_id = models.CharField(max_length=20, blank=True)
     latitude = models.FloatField(null=True, blank=True)
     longitude = models.FloatField(null=True, blank=True)
+    coordinate_accuracy = models.CharField(max_length=32, blank=True)
     price_per_gallon = models.DecimalField(max_digits=5, decimal_places=3)
     source_updated_at = models.DateField(null=True, blank=True)
 

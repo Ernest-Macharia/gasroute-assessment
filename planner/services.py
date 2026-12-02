@@ -65,63 +65,26 @@ def _normalize_name(value):
     return re.sub(r"[^a-z0-9]", "", value.casefold().replace("travelcenter", "travel center").replace("truckstop", "truck stop"))
 
 
-def fetch_route_stations(route_coordinates, corridor_miles=2.0):
-    """Query OSM fuel POIs in a few route bounding boxes; OSM POIs are not price records."""
-    if not route_coordinates:
-        return []
-    # Overpass `around` along every route vertex is huge. Use bounded route chunks.
-    stride = max(1, len(route_coordinates) // 5)
-    selected = route_coordinates[::stride]
-    if selected[-1] != route_coordinates[-1]:
-        selected.append(route_coordinates[-1])
-    radius_m = int(corridor_miles * 1609.344)
-    clauses = "".join(f"nwr(around:{radius_m},{lat},{lon})[amenity=fuel];" for lon, lat in selected)
-    query = f"[out:json][timeout:25];({clauses});out center tags;"
-    cache_key = "gasroute:osmroute:" + hashlib.sha256(repr(route_coordinates).encode()).hexdigest()
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-    try:
-        response = requests.post(settings.OVERPASS_URL, data={"data": query}, timeout=(2, 6), headers={"User-Agent": "GasRouteAssessment/1.0"})
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise RouteError("OpenStreetMap station lookup is temporarily unavailable") from exc
-    results = []
-    for element in payload.get("elements", []):
-        tags = element.get("tags", {})
-        lat = element.get("lat", element.get("center", {}).get("lat"))
-        lon = element.get("lon", element.get("center", {}).get("lon"))
-        if lat is None or lon is None:
-            continue
-        results.append({"name": tags.get("name", ""), "city": tags.get("addr:city", ""), "state": tags.get("addr:state", ""), "latitude": float(lat), "longitude": float(lon), "osm_type": element.get("type"), "osm_id": element.get("id")})
-    cache.set(cache_key, results, 60 * 60 * 12)
-    return results
-
-
-def match_route_stations(route_coordinates, corridor_miles=2.0):
-    """Match OSM station POIs to supplied price rows by name and locality."""
-    osm_stations = fetch_route_stations(route_coordinates, corridor_miles)
-    rows_by_name_state = {}
-    for row in FuelPrice.objects.all():
-        rows_by_name_state.setdefault((_normalize_name(row.name), row.state.casefold()), []).append(row)
-    matched, seen = [], set()
-    for poi in osm_stations:
-        poi_name = _normalize_name(poi["name"])
-        if len(poi_name) < 4:
-            continue
-        if poi["state"]:
-            possible = rows_by_name_state.get((poi_name, poi["state"].casefold()), [])
-        else:
-            possible = [row for (name, _state), items in rows_by_name_state.items() if name == poi_name for row in items]
-        if not possible:
-            continue
-        row = min(possible, key=lambda r: _distance_miles([poi["longitude"], poi["latitude"]], [r.longitude, r.latitude]) if r.latitude is not None and r.longitude is not None else 0)
-        if row.truckstop_id in seen:
-            continue
-        seen.add(row.truckstop_id)
-        matched.append({"row": row, "coordinates": [poi["longitude"], poi["latitude"]], "osm_name": poi["name"]})
-    return matched
+def match_route_stations(route_coordinates, corridor_miles=60.0):
+    """Select price rows near the route by cached city/state center estimates."""
+    stations = list(FuelPrice.objects.exclude(latitude__isnull=True).exclude(longitude__isnull=True))
+    if not stations:
+        raise RouteError("No approximate station coordinates are loaded. Run python manage.py geocode_fuel_cities.")
+    segment_lengths = [_distance_miles(a, b) for a, b in zip(route_coordinates, route_coordinates[1:])]
+    cumulative = [0.0]
+    for length in segment_lengths:
+        cumulative.append(cumulative[-1] + length)
+    polyline_length = cumulative[-1]
+    if polyline_length <= 0:
+        raise RouteError("Route geometry is invalid")
+    matches = []
+    for station in stations:
+        point = [station.longitude, station.latitude]
+        nearest = min(range(len(route_coordinates)), key=lambda i: _distance_miles(point, route_coordinates[i]))
+        offset = _distance_miles(point, route_coordinates[nearest])
+        if offset <= corridor_miles:
+            matches.append({"row": station, "coordinates": point, "mile": cumulative[nearest] / polyline_length * polyline_length, "offset": offset, "approximate": True})
+    return matches
 
 
 def plan_stops(coordinates, distance_miles, station_candidates=None, max_range_miles=500, mpg=10, start_price_per_gallon=None):
@@ -156,7 +119,7 @@ def plan_stops(coordinates, distance_miles, station_candidates=None, max_range_m
                 best_offset, best_progress = offset, traversed + fraction*segment
             traversed += segment
         mile = best_progress / polyline_length * distance_miles
-        if best_offset <= 10 and 0 < mile < distance_miles:
+        if best_offset <= 60 and 0 < mile < distance_miles:
             row = item["row"]
             nodes.append({"mile":mile,"price":float(row.price_per_gallon),"row":row,"coordinates":[lon,lat],"offset":best_offset})
     nodes.sort(key=lambda n:n["mile"])
@@ -199,7 +162,7 @@ def plan_stops(coordinates, distance_miles, station_candidates=None, max_range_m
         spend=leg/mpg*price
         row=node["row"]
         next_leg = (path[path.index(node)+1]["mile"]-node["mile"]) if path.index(node)+1 < len(path) else distance_miles-node["mile"]
-        stops.append({"station_id":row.truckstop_id,"name":row.name,"city":row.city,"state":row.state,"coordinates":{"longitude":node["coordinates"][0],"latitude":node["coordinates"][1]},"mile_marker_estimate":round(node["mile"],1),"route_offset_miles":round(node["offset"],2),"price_per_gallon":round(node["price"],3),"incoming_leg_distance_miles":round(leg,1),"incoming_leg_cost_usd":round(spend,2),"fuel_for_next_leg_gallons":round(next_leg/mpg,2)})
+        stops.append({"station_id":row.truckstop_id,"name":row.name,"city":row.city,"state":row.state,"coordinates":{"longitude":node["coordinates"][0],"latitude":node["coordinates"][1]},"coordinate_accuracy":getattr(row,"coordinate_accuracy","") or "approximate city/state center","mile_marker_estimate":round(node["mile"],1),"route_offset_miles_estimate":round(node["offset"],2),"price_per_gallon":round(node["price"],3),"incoming_leg_distance_miles":round(leg,1),"incoming_leg_cost_usd":round(spend,2),"fuel_for_next_leg_gallons":round(next_leg/mpg,2)})
         previous=node
     final_leg=distance_miles-previous["mile"]
     total=sum(x["incoming_leg_cost_usd"] for x in stops)+final_leg/mpg*previous["price"]
