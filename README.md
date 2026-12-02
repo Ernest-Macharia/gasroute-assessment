@@ -1,43 +1,96 @@
-# GasRoute
+# GasRoute API
 
-Django REST API for US driving routes with fuel-stop recommendations from the supplied truck-stop price CSV.
+GasRoute plans a US driving route and estimates fuel stops and trip fuel cost using the supplied truck-stop price data. It is a Django REST API that returns route geometry as GeoJSON.
 
-## Run locally
+## Requirements
+
+- Python 3.10 or newer
+- Network access to the configured geocoding and routing services
+- The supplied `fuel-prices-for-be-assessment.csv` file (included in `planner/`)
+
+## Install and run
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python manage.py migrate
 python manage.py load_fuel_prices
-python manage.py geocode_fuel_cities --states WA OR
 python manage.py runserver
 ```
 
-City geocoding is a one-time data preparation step. It caches one approximate center per CSV city/state. The included Seattle–Salt Lake City demo has been exercised live and returns an 827.3-mile route with one candidate stop near Baker City, Oregon.
+The API is available at `http://127.0.0.1:8000/` while the development server is running.
 
-## API
+## Fuel-location preparation
 
-`POST http://127.0.0.1:8000/api/v1/route-plan/`
+The supplied CSV includes station name, city, state, and retail price, but does not include station coordinates. To make route estimates available, geocode the relevant US city/state locations once and cache their coordinates:
 
-```json
-{"start":"Seattle, WA","finish":"Salt Lake City, UT"}
+```bash
+python manage.py geocode_fuel_cities --states WA OR
 ```
 
-The JSON response includes a GeoJSON route, stop candidates, estimated mile markers and a fuel-cost estimate at 10 MPG. It enforces a 500-mile maximum between fueling points. Cost assumes the initial tank uses the lowest price in the supplied CSV because the request does not provide a starting fuel purchase price.
+Replace `WA OR` with the state codes needed for your routes. To process all supported US states, omit `--states`. This command uses Nominatim with Open-Meteo fallback, observes a delay between lookups, skips unresolved locations, and can be rerun to process remaining locations. Coordinates represent city/state centers, not exact truck-stop locations.
 
-## Data limitations
+## Plan a route
 
-The CSV contains 8,151 rows and 6,738 unique station IDs, with station name, city, state and retail price, but no station coordinates. Stop markers therefore use city/state center coordinates, not exact station locations. The API identifies these as approximate. It only suggests routes where available locality estimates yield a feasible sequence; some routes return 422. Prices are actual CSV values, while the city-level marker may not identify the exact business location.
+Send a JSON `POST` request to:
 
-Geocoding uses Nominatim with Open-Meteo fallback during the one-time import. Route geocoding uses Nominatim and driving geometry uses OSRM. Public services can be rate-limited and should be replaced with suitable hosted services for production.
+```text
+/api/v1/route-plan/
+```
 
-## Verification and demo
+Example request:
+
+```json
+{
+  "start": "Seattle, WA",
+  "finish": "Salt Lake City, UT"
+}
+```
+
+Example with curl:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/route-plan/ \
+  -H 'Content-Type: application/json' \
+  -d '{"start":"Seattle, WA","finish":"Salt Lake City, UT"}'
+```
+
+The response contains the start and finish labels, route distance, GeoJSON route geometry, candidate fuel stops, and estimated total fuel cost. Fuel stops include the source CSV station record, estimated mile marker, city/state coordinate, route offset, price, and leg fuel details.
+
+## Fuel planning assumptions
+
+- Vehicle efficiency is fixed at 10 miles per gallon.
+- Maximum range between fueling points is 500 miles.
+- Fuel prices come from the assessment CSV.
+- The starting tank is priced using the lowest price in the loaded dataset because the request does not include a starting fuel price or starting fuel level.
+- Stop coordinates and route mile markers are estimates based on city/state geocoding. They may differ from the actual station location.
+- A route is returned only when the available candidate locations produce a feasible sequence. The API returns a planning error if no sequence fits the range constraint.
+
+## API errors
+
+- `400 Bad Request`: missing or invalid `start` / `finish` fields.
+- `422 Unprocessable Entity`: location could not be geocoded, routing failed, fuel data is missing, or no feasible stop plan is available.
+
+Error responses use a JSON object with an `error` code and a human-readable `detail` or field-level `details`.
+
+## Configuration
+
+Optional environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SECRET_KEY` | Development-only value | Django secret key |
+| `DEBUG` | `False` | Enable Django debug mode |
+| `ROUTING_BASE_URL` | `https://router.project-osrm.org` | OSRM routing service base URL |
+| `GEOCODING_BASE_URL` | `https://nominatim.openstreetmap.org` | Nominatim geocoding service base URL |
+
+Public geocoding and routing services may impose usage limits or experience downtime. For production, use service deployments and terms suitable for your traffic, configure a secure secret key, and use PostgreSQL.
+
+## Development checks
 
 ```bash
 python manage.py test planner
 python manage.py check
 python manage.py makemigrations --check --dry-run
 ```
-
-For Postman, send the Seattle to Salt Lake City request and show its route, estimated stop, range and cost. Keep the Loom walkthrough under five minutes.
